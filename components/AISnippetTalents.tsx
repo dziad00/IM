@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import CandidateModal from "./CandidateModal";
+import CandidateCompareModal from "./CandidateCompareModal";
 import type { Candidate } from "@/data/candidates";
 import { usePhase } from "@/context/PhaseContext";
 
@@ -25,6 +26,39 @@ function SkillPill({ label }: { label: string }) {
   );
 }
 
+function NavButton({ direction, label, disabled, onClick }: { direction: "prev" | "next"; label: string; disabled: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className="flex items-center gap-1"
+      style={{
+        background: "none",
+        border: "none",
+        padding: 0,
+        cursor: disabled ? "default" : "pointer",
+        opacity: disabled ? 0.25 : 1,
+        transition: "opacity 0.15s",
+        color: "#455065",
+        fontSize: 12,
+        fontWeight: 500,
+      }}
+    >
+      {direction === "prev" && (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+          <path d="M10 12L6 8l4-4" stroke="#455065" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
+      {label}
+      {direction === "next" && (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+          <path d="M6 4l4 4-4 4" stroke="#455065" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 interface Props {
   /** The specific batch of candidates to display. Empty when viewMode is set. */
   candidates: Candidate[];
@@ -33,12 +67,25 @@ interface Props {
   /** When set, derives candidates from the revealed pool instead of the prop. */
   viewMode?: string;
   onPass?: (candidateName: string) => void;
+  /** Called when the review modal is dismissed (closed by user or after all candidates decided). */
+  onDismiss?: () => void;
 }
 
-export default function AISnippetTalents({ candidates: candidatesProp, viewMode, matcherPick, onPass }: Props) {
-  const { candidateDecisions, setCandidateDecision, revealedCandidates, matcherRevealedIds } = usePhase();
+export default function AISnippetTalents({ candidates: candidatesProp, viewMode, matcherPick, onPass, onDismiss }: Props) {
+  const { candidateDecisions, setCandidateDecision, revealedCandidates, matcherRevealedIds, scheduleInterviewEnabled } = usePhase();
+  const scheduleEnabled = scheduleInterviewEnabled;
   const [modalIndex, setModalIndex] = useState<number | null>(null);
-  const [frontIndex, setFrontIndex] = useState(0);
+  const [navIndex, setNavIndex] = useState(0);
+  const prevModalIndex = useRef<number | null>(null);
+  const [showCompare, setShowCompare] = useState(false);
+  const [compareList, setCompareList] = useState<Candidate[]>([]);
+
+  useEffect(() => {
+    if (prevModalIndex.current !== null && modalIndex === null) {
+      onDismiss?.();
+    }
+    prevModalIndex.current = modalIndex;
+  }, [modalIndex, onDismiss]);
 
   // For view_mode snippets (shortlist / interviewed), show the revealed pool filtered
   // to interested candidates; fall back to the full revealed list if none decided yet.
@@ -63,11 +110,6 @@ export default function AISnippetTalents({ candidates: candidatesProp, viewMode,
       onPass?.(c.name);
     }
 
-    // Advance front card if we just decided the current front
-    if (localIndex === frontIndex && frontIndex < candidates.length - 1) {
-      setTimeout(() => setFrontIndex((f) => f + 1), 250);
-    }
-
     // Auto-advance modal to next undecided candidate in this batch, or close
     const nextUndecided = candidates.findIndex(
       (_, i) => i !== localIndex && (candidateDecisions[candidates[i].id] ?? null) === null
@@ -77,13 +119,21 @@ export default function AISnippetTalents({ candidates: candidatesProp, viewMode,
     } else {
       setModalIndex(null);
     }
+
+    // Advance nav to next undecided card after a decision
+    const nextNav = candidates.findIndex(
+      (_, i) => i > localIndex && (candidateDecisions[candidates[i].id] ?? null) === null
+    );
+    if (nextNav !== -1) {
+      setTimeout(() => setNavIndex(nextNav), 250);
+    } else if (localIndex < candidates.length - 1) {
+      setTimeout(() => setNavIndex(localIndex + 1), 250);
+    }
   }
 
   const allDecided = candidates.length > 0 && candidates.every((c) => (candidateDecisions[c.id] ?? null) !== null);
 
-  // Keep an "Interested" candidate upfront if any; otherwise use frontIndex
-  const interestedIndex = candidates.findIndex((c) => (candidateDecisions[c.id] ?? null) === "interested");
-  const displayIndex = interestedIndex !== -1 ? interestedIndex : frontIndex;
+  const displayIndex = Math.min(navIndex, candidates.length - 1);
 
   // Ghost card count is fixed to the batch size so the deck never shrinks as
   // candidates are reviewed. Max 2 ghost cards for visual purposes.
@@ -101,6 +151,46 @@ export default function AISnippetTalents({ candidates: candidatesProp, viewMode,
 
   return (
     <>
+      {/* Outer wrapper — card is full thread width; nav buttons overflow the deck into the thread margin */}
+      <div className="relative w-full" style={{ marginBottom: 12 }}>
+
+      {/* Nav bar — prev/next + dot indicators above the deck */}
+      {candidates.length > 1 && (
+        <div className="flex items-center justify-between mb-3">
+          <NavButton direction="prev" label="Previous" disabled={displayIndex === 0} onClick={() => setNavIndex((i) => Math.max(0, i - 1))} />
+          <div className="flex items-center gap-1.5">
+            {candidates.map((_, i) => {
+              const dec = candidateDecisions[candidates[i].id] ?? null;
+              const isActive = i === displayIndex;
+              return (
+                <button
+                  key={i}
+                  onClick={() => setNavIndex(i)}
+                  style={{
+                    width: isActive ? 20 : 6,
+                    height: 6,
+                    borderRadius: 3,
+                    border: "none",
+                    cursor: "pointer",
+                    transition: "all 0.2s ease",
+                    background: dec === "interested"
+                      ? "#03B080"
+                      : dec === "not-a-fit"
+                      ? "#E53935"
+                      : isActive
+                      ? "#204ECF"
+                      : "#EBECED",
+                  }}
+                />
+              );
+            })}
+          </div>
+          <NavButton direction="next" label="Next" disabled={displayIndex === candidates.length - 1} onClick={() => setNavIndex((i) => Math.min(candidates.length - 1, i + 1))} />
+        </div>
+      )}
+
+
+      {/* Deck with ghost cards and front card */}
       <div className="relative w-full" style={{ paddingBottom: ghostCount * 8 }}>
         {/* Ghost cards — fixed count matches batch size so deck never shrinks */}
         {Array.from({ length: ghostCount }, (_, pos) => {
@@ -125,9 +215,9 @@ export default function AISnippetTalents({ candidates: candidatesProp, viewMode,
         })}
 
         {/* Front card */}
-        {frontIndex < candidates.length && c && (
+        {displayIndex < candidates.length && c && (
           <div
-            className="relative flex items-center gap-6 rounded-sm"
+            className="relative flex items-start gap-6 rounded-sm"
             style={{
               border: "1.5px solid #EBECED",
               boxShadow: "0 0 8px rgba(0,0,0,0.08)",
@@ -175,39 +265,50 @@ export default function AISnippetTalents({ candidates: candidatesProp, viewMode,
               </div>
               {decision ? (
                 <div className="flex flex-col gap-2">
-                  {/* Disabled primary button with hover tooltip */}
-                  <div className="relative group">
-                    <button
-                      disabled
-                      className="w-full py-2 rounded text-[13px] font-semibold text-white"
-                      style={{ background: "#204ECF", opacity: 0.5, cursor: "default" }}
-                    >
-                      Schedule Interview
-                    </button>
-                    <div
-                      className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-max max-w-[160px] px-2.5 py-1.5 rounded text-[12px] leading-[18px] text-white text-center pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity z-20"
-                      style={{ background: "#1a1a2e" }}
-                    >
-                      We are confirming talent availability
-                      <div
-                        className="absolute top-full left-1/2 -translate-x-1/2"
-                        style={{
-                          width: 0,
-                          height: 0,
-                          borderLeft: "5px solid transparent",
-                          borderRight: "5px solid transparent",
-                          borderTop: "5px solid #1a1a2e",
-                        }}
-                      />
+                  {/* Disabled primary button with hover tooltip — only for interested */}
+                  {decision === "interested" && (
+                    <div className="relative group">
+                      <button
+                        disabled={!scheduleEnabled}
+                        className="w-full py-2 rounded text-[13px] font-semibold text-white"
+                        style={{ background: "#204ECF", opacity: scheduleEnabled ? 1 : 0.5, cursor: scheduleEnabled ? "pointer" : "default" }}
+                      >
+                        Schedule Interview
+                      </button>
+                      {!scheduleEnabled && (
+                        <div
+                          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-max max-w-[160px] px-2.5 py-1.5 rounded text-[12px] leading-[18px] text-white text-center pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity z-20"
+                          style={{ background: "#1a1a2e" }}
+                        >
+                          We are confirming talent availability
+                          <div
+                            className="absolute top-full left-1/2 -translate-x-1/2"
+                            style={{
+                              width: 0,
+                              height: 0,
+                              borderLeft: "5px solid transparent",
+                              borderRight: "5px solid transparent",
+                              borderTop: "5px solid #1a1a2e",
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
-                  </div>
+                  )}
                   {/* Secondary button */}
                   <button
                     className="w-full py-2 rounded text-[13px] font-semibold cursor-pointer"
                     style={{ border: "1px solid #EBECED", color: "#455065", background: "white" }}
-                    onClick={() => setModalIndex(displayIndex)}
+                    onClick={() => {
+                      if (viewMode) {
+                        setCompareList(candidates);
+                        setShowCompare(true);
+                      } else {
+                        setModalIndex(displayIndex);
+                      }
+                    }}
                   >
-                    More Details
+                    {viewMode ? "Compare Talents" : "More Details"}
                   </button>
                 </div>
               ) : (
@@ -262,13 +363,9 @@ export default function AISnippetTalents({ candidates: candidatesProp, viewMode,
 
       </div>
 
-      {allDecided && (
-        <p className="text-[13px] text-center w-full mt-3" style={{ color: "#455065" }}>
-          All candidates reviewed. Your feedback has been sent.
-        </p>
-      )}
+      </div>
 
-      {/* Modal */}
+      {/* Detail modal */}
       {modalIndex !== null && (
         <CandidateModal
           candidates={candidates.map(c => ({
@@ -280,6 +377,19 @@ export default function AISnippetTalents({ candidates: candidatesProp, viewMode,
           onClose={() => setModalIndex(null)}
           onDecide={handleDecide}
           onNavigate={setModalIndex}
+          scheduleEnabled={scheduleEnabled}
+        />
+      )}
+
+      {/* Compare modal — viewMode shortlist */}
+      {showCompare && (
+        <CandidateCompareModal
+          candidates={compareList}
+          decisions={compareList.map((c) => candidateDecisions[c.id] ?? null)}
+          matcherRevealedIds={matcherRevealedIds}
+          onClose={() => setShowCompare(false)}
+          onDecide={(id, decision) => setCandidateDecision(id, decision)}
+          onRemove={(id) => setCompareList((prev) => prev.filter((c) => c.id !== id))}
         />
       )}
     </>
